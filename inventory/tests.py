@@ -35,14 +35,14 @@ class PdfGuessTests(TestCase):
         self.assertEqual(guess_fields("", []), {})
 
 
-def hyperpure_page(number, kind_rows, total_row):
+def hyperpure_page(number, kind_rows, total_row, heading="Description of Goods"):
     """One page as pdfplumber sees a Hyperpure invoice: a header table + item table."""
     table = [
         [f"Invoice Number\n{number}", None, None, "Order No.\nZHPUP27-OR-0000000001", None, None,
          "Invoice Date\n17 Oct 2026", None, None, "Reference PO\n-", None, "Payment Overdue Date\n-",
          None, None, None, None],
         ["Bill From / Shipped From: ZOMATO HYPERPURE PVT LTD - NOIDA"] + [None] * 15,
-        ["S No.", "Description of Goods", None, None, None, "HSN", None, "Qty", "Unit Price", None, "UoM", None,
+        ["S No.", heading, None, None, None, "HSN", None, "Qty", "Unit Price", None, "UoM", None,
          "Taxable\nAmount", "Tax Rate\n(CGST+SGS\nT+IGST)%", "Tax Amount\n(CGST+SGS\nT+IGST)", "Total"],
         *kind_rows,
         total_row,
@@ -64,7 +64,8 @@ class HyperpureTableTests(TestCase):
             hyperpure_page("ZHPUP27-00000002", [
                 item(1, "La Corvinia - Italian Peeled Tomatoes, 2.5\nKg", 6, "Count", "2664", "2.5+2.5+0", "66.6+66.6+0", "2797.20"),
                 item(2, "Rajdhani - Maida, 10 Kg", 1, "Bag", "407", "2.5+2.5+0", "10.18+10.18\n+0", "427.35"),
-            ], ["", "Total", None, None, None, "", None, "", "", None, "", None, "3071", "", "153.55", "3224.55"]),
+            ], ["", "Total", None, None, None, "", None, "", "", None, "", None, "3071", "", "153.55", "3224.55"],
+                heading="Description of Goods and Services"),  # the tax invoice page words it differently
         ]
         found = guess_fields(pages, list(Vendor.objects.all()))
         self.assertEqual(found["vendor"].name, "Hyperpure")

@@ -174,6 +174,8 @@ def _item_columns(row):
     for key, names in COLS.items():
         best = None
         for i, lab in enumerate(labels):
+            if lab not in names and key == "description" and lab.startswith("description of goods"):
+                lab = "description of goods"  # "Description of Goods and Services" (Hyperpure tax invoices)
             if lab in names and (best is None or names.index(lab) < best[0]):
                 best = (names.index(lab), i)
         if best:
