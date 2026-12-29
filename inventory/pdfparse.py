@@ -94,6 +94,11 @@ def _clean(cell):
     return " ".join(str(cell or "").split())
 
 
+def _compact(row):
+    """A row without the None cells pdfplumber gives for merged columns."""
+    return [c for c in row if c is not None]
+
+
 def _label(cell):
     """Normalise a header/label cell: 'Tax Amount\\n(CGST+SGST)' -> 'tax amount'."""
     s = _clean(cell).lower().replace("₹", " ")
@@ -138,13 +143,13 @@ KEY_LABELS = {
     "order_no": {"order no", "order number", "order id"},
 }
 COLS = {
-    "description": ["description of goods", "description of goods services", "description", "item description",
-                    "item name", "item", "particulars", "product", "product name", "goods"],
-    "quantity": ["qty", "quantity", "billed qty", "qty billed"],
+    "description": ["description of goods", "description of goods services", "description of services", "description",
+                    "item description", "item name", "item", "particulars", "product", "product name", "goods"],
+    "quantity": ["qty", "quantity", "billed qty", "qty billed", "inv qty"],
     "unit": ["uom", "unit", "per", "units"],
     # The line value we keep is the one that adds up to the bill total (incl. GST).
     "amount": ["total", "total amount", "line total", "amount incl tax", "net amount", "amount", "value", "taxable amount"],
-    "tax": ["tax amount", "total tax", "gst amount", "tax", "gst"],
+    "tax": ["tax amount", "total tax", "total tax amount", "gst amount", "tax", "gst"],
     "taxable": ["taxable amount", "taxable value"],
 }
 TOTAL_WORDS = {"total", "grand total", "sub total", "subtotal", "total amount", "invoice total"}
@@ -174,8 +179,8 @@ def _item_columns(row):
     for key, names in COLS.items():
         best = None
         for i, lab in enumerate(labels):
-            if lab not in names and key == "description" and lab.startswith("description of goods"):
-                lab = "description of goods"  # "Description of Goods and Services" (Hyperpure tax invoices)
+            if lab not in names and key == "description" and lab.startswith("description of"):
+                lab = "description"  # "Description of Goods and Services" (Hyperpure tax invoices) and the like
             if lab in names and (best is None or names.index(lab) < best[0]):
                 best = (names.index(lab), i)
         if best:
@@ -231,12 +236,13 @@ def _read_item_table(table, cols=None):
             }
             break
         amount = _num(row[cols["amount"]])
-        if amount is None:
+        qty = _num(row[cols["quantity"]]) if "quantity" in cols else None
+        if amount is None or (not amount and not qty):  # blank rows and "TCS @0%" style charges
             continue
         unit = _clean(row[cols["unit"]]) if "unit" in cols else ""
         lines.append({
             "description": desc[:150],
-            "quantity": _num(row[cols["quantity"]]) if "quantity" in cols else None,
+            "quantity": qty,
             "unit": unit[:10],
             "amount": amount,
         })
@@ -265,6 +271,7 @@ DATE_LABELLED = re.compile(
     r"(?:invoice|bill|inv)?\s*date\s*[:\-]?\s*(\d{1,2}[-/. ](?:\d{1,2}|[A-Za-z]{3,9})[-/. ]\d{2,4})",
     re.I,
 )
+ORDER_NO = re.compile(r"order\s*(?:no|number|id)\b\.?\s*[:\-#]?\s*([A-Z0-9][A-Z0-9\-/]{4,40})", re.I)
 DATE_ANY = re.compile(r"\b(\d{1,2}[-/. ](?:\d{1,2}|[A-Za-z]{3})[-/. ]\d{2,4}|\d{4}-\d{2}-\d{2})\b")
 SKIP_LINE = re.compile(r"\b(qty|quantity|no\.? of items|total items|in words|rupees)\b", re.I)
 
@@ -313,6 +320,10 @@ def _text_fields(text):
         if any(ch.isdigit() for ch in m.group(1)):
             out["bill_number"] = m.group(1).strip("-/")
             break
+    for m in ORDER_NO.finditer(text):
+        if any(ch.isdigit() for ch in m.group(1)):
+            out["order_no"] = m.group(1).strip("-/")
+            break
     m = DATE_LABELLED.search(text)
     d = _date(m.group(1)) if m else None
     if d is None:
@@ -350,7 +361,7 @@ def guess_fields(pages, vendors):
             break
 
     # Split into invoices: a page with a new invoice number starts a new one.
-    invoices, current, cols = [], None, None
+    invoices, current, cols, head = [], None, None, None
     for page in pages:
         kv = _key_values(page["tables"])
         text_guess = _text_fields(page["text"])
@@ -362,13 +373,20 @@ def guess_fields(pages, vendors):
             cols = None
         current["number"] = current["number"] or number
         current["date"] = current["date"] or _date(kv.get("bill_date")) or text_guess.get("bill_date")
-        current["order_no"] = current["order_no"] or kv.get("order_no")
+        current["order_no"] = current["order_no"] or kv.get("order_no") or text_guess.get("order_no")
         for table in page["tables"]:
             found_cols, lines, totals = _read_item_table(table)
-            if found_cols is None and cols and table and len(table[0]) > max(cols.values()):
-                found_cols, lines, totals = _read_item_table(table, cols)  # table continued from last page
             if found_cols:
-                cols = found_cols
+                cols, head = found_cols, next(r for r in table if _item_columns(r) == found_cols)
+            elif cols and table and len(table[0]) > max(cols.values()):
+                # Table continued from the last page. Its columns can be split differently (Hyperpure
+                # delivery challans), so then line the cells up by dropping the merged (None) ones.
+                if len(table[0]) == len(head):
+                    found_cols, lines, totals = _read_item_table(table, cols)
+                else:
+                    found_cols, lines, totals = _read_item_table([_compact(r) for r in table],
+                                                                 _item_columns(_compact(head)))
+            if found_cols:
                 current["lines"] += lines
                 if totals.get("total"):
                     current["total"], current["tax"] = totals["total"], totals.get("tax")
@@ -389,17 +407,18 @@ def guess_fields(pages, vendors):
     if taxes:
         out["tax_amount"] = sum(taxes, ZERO)
     numbers = [i["number"] for i in invoices if i["number"]]
+    order_no = next((i["order_no"] for i in invoices if i["order_no"]), None)
     if numbers:
         joined = ", ".join(dict.fromkeys(numbers))
-        order_no = next((i["order_no"] for i in invoices if i["order_no"]), None)
         out["bill_number"] = joined if len(joined) <= 50 else (order_no or numbers[0])[:50]
+    elif order_no:  # delivery challans carry only the order number
+        out["bill_number"] = order_no[:50]
     dates = [i["date"] for i in invoices if i["date"]]
     if dates:
         out["bill_date"] = dates[0]
     lines = [ln for i in invoices for ln in i["lines"]]
     if lines:
         out["lines"] = lines
-    order_no = next((i["order_no"] for i in invoices if i["order_no"]), None)
     notes = []
     if order_no:
         notes.append(f"Order {order_no}")

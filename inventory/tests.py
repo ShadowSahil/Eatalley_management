@@ -79,6 +79,37 @@ class HyperpureTableTests(TestCase):
         self.assertEqual((found["lines"][2]["quantity"], found["lines"][2]["unit"]), (Decimal("1"), "Bag"))
         self.assertEqual(sum(ln["amount"] for ln in found["lines"]), found["total"])
 
+    def test_delivery_challan_split_differently_on_page_two(self):
+        head = ["SI\nNo.", "Description of Services", None, "HSN", "Inv.\nQty.", "Unit Price", "UoM", None, "Pre Tax",
+                "Total\nDiscou\nnt\nValue", "Taxable\nAmount", "Tax Rate\n(CGST+S\nGST+IGS\nT+CESS)\n%", None,
+                "Total Tax\nAmount", "Total"]
+        page1 = [
+            ["Invoice Date\n05 Nov 2026", None, "Order Date\n04 Nov 2026"] + [None] * 12,
+            head,
+            ["Frozen Food"] + [None] * 14,
+            ["1", "Sweet Corn, 1\nKg", None, "0000\n00", "2", "100", "Count", None, "200", "0", "200", "2.5+2.5+0\n+0",
+             None, "10", "210"],
+        ]
+        page2 = [  # the same columns, but pdfplumber splits them differently on this page
+            ["2", "Penne, 500 gm", None, "0000\n00", "1", None, "50", "Count", None, "50", "0", None, "50", None,
+             "2.5+2.5+0\n+0", None, "2.5", "52.5"],
+            ["", "TCS u/s 206C(1H) @0%", None, "", "", None, "", "", None, "", "", None, "", None, "", None, "", "0"],
+            ["", "Total", None, "", "", None, "", "", None, "250", "0", None, "250", None, "", None, "12.5", "262.5"],
+        ]
+        pages = [
+            {"text": "hyperpure\nINVOICE NOT PRINTED\nOrder No: ZHPUP27-OR-0000000009\nDELIVERY CHALLAN", "tables": [page1]},
+            {"text": "Pg 2 of 2", "tables": [page2]},
+        ]
+        found = guess_fields(pages, list(Vendor.objects.all()))
+        self.assertEqual(found["vendor"].name, "Hyperpure")
+        self.assertEqual(found["bill_number"], "ZHPUP27-OR-0000000009")
+        self.assertEqual(found["bill_date"], date(2026, 11, 5))
+        self.assertEqual((found["total"], found["tax_amount"]), (Decimal("262.5"), Decimal("12.5")))
+        self.assertEqual([(ln["description"], ln["quantity"], ln["amount"]) for ln in found["lines"]], [
+            ("Sweet Corn, 1 Kg", Decimal("2"), Decimal("210")),
+            ("Penne, 500 gm", Decimal("1"), Decimal("52.5")),
+        ])
+
     def test_text_layout_with_labels_above_values(self):
         text = "Invoice Number Order No. Invoice Date\nZHPUP27-00216312 ZHPUP27-OR-1 17 Oct 2026\nTotal 7604 493.17 8097.17"
         found = guess_fields(text, [])
